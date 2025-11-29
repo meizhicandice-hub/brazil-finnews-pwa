@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Brazil FinNews (PWA Deployment)</title>
+    <!-- PWA Manifest for Add to Home Screen -->
+    <link rel="manifest" href="data:application/json;base64,eyJpY29ucyI6IFt7ICJzcmMiOiAiaWNvbi5wbmciLCAic2l6ZXMiOiAiMTkyMngxOTJ4IiwgInR5cGUiOiAiaW1hZ2UvcG5nIiB9XSwgIm5hbWUiOiAiQnJhemlsIEZpbk5ld3MiLCAic2hvcnRfbmFtZSI6ICJCSiBOZXdzIiwgImRpc3BsYXkiOiAic3RhbmRhbG9uZSIsICJzdGFydF91cmwiOiAiLi8iLCAiYmFja2dyb3VuZF9jb2xvciI6ICIjMzU3MDU5IiwgInRoZW1lX2NvbG9yIjogIiMzNTcwNTkiIH0=">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Lucide Icons Library -->
+    <script type="module">
+        import { createReactComponent } from 'https://cdn.jsdelivr.net/npm/lucide-react@0.363.0/dist/cjs/createReactComponent.js';
+        import * as icons from 'https://cdn.jsdelivr.net/npm/lucide-react@0.363.0/dist/cjs/icons.js';
+        
+        // Expose icons globally for Babel usage
+        window.lucide = icons;
+    </script>
+    
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, collection, onSnapshot, query
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Expose Firebase functions globally for the React component
+        window.FirebaseServices = {
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
+            getFirestore, collection, onSnapshot, query,
+            // Mock global variables used in the React code (Canvas environment)
+            // NOTE: For real deployment, replace API Key with your actual key if needed
+            __app_id: 'FINNEWS-DEMO-APP', 
+            __firebase_config: JSON.stringify({
+                apiKey: "AIzaSyC_PLACEHOLDER", 
+                authDomain: "projectId.firebaseapp.com",
+                projectId: "projectId",
+                storageBucket: "projectId.appspot.com",
+                messagingSenderId: "123456789",
+                appId: "1:123456789:web:abcdef"
+            }),
+            __initial_auth_token: ''
+        };
+    </script>
+
+    <style>
+        /* Ensuring the app is full height on mobile */
+        html, body, #root {
+            height: 100%;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        const { ReactDOM } = window;
+        
+        // Use global Firebase services
+        const { 
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
+            getFirestore, collection, onSnapshot, query,
+            __app_id, __firebase_config, __initial_auth_token
+        } = window.FirebaseServices;
+
+        // --- Application Logic ---
+
+        // 应用程序配置
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+
+
+        function BrazilNewsApp() {
+          // 在组件内部安全地解构 Lucide Icons，这是修复脚本加载错误的关键
+          const { 
+            TrendingUp, DollarSign, BookOpen, ShoppingBag, Utensils, Coffee, 
+            Store, Zap, Clock, ChevronRight, Gavel, Landmark, Loader2, Globe, RefreshCw
+          } = window.lucide || {};
+
+
+          const [isTranslated, setIsTranslated] = useState(true);
+          const [activeTab, setActiveTab] = useState('mandavc'); // 默认 'mandavc'
+          const [loading, setLoading] = useState(true); // 初始加载状态为 True
+          const [articles, setArticles] = useState([]);
+
+          // Firebase 状态
+          const [db, setDb] = useState(null);
+          const [userId, setUserId] = useState(null);
+          const [isAuthReady, setIsAuthReady] = useState(false);
+          const [error, setError] = useState(null);
+
+          // --- Step 1: 初始化 Firebase 和认证 ---
+          useEffect(() => {
+            if (!firebaseConfig) {
+              setError("Firebase配置不可用，无法连接数据库。");
+              setLoading(false);
+              return;
+            }
+
+            try {
+              const app = initializeApp(firebaseConfig);
+              const firestore = getFirestore(app);
+              const firebaseAuth = getAuth(app);
+              setDb(firestore);
+
+              // 设置认证状态监听器
+              const unsubscribeAuth = onAuthStateChanged(firebaseAuth, (user) => {
+                if (user) {
+                  setUserId(user.uid);
+                } else {
+                  // 如果没有用户，尝试匿名登录以确保有 UID
+                  signInAnonymously(firebaseAuth).then((credentials) => {
+                    setUserId(credentials.user.uid);
+                  }).catch(e => {
+                    console.error("匿名登录失败:", e);
+                    // 匿名登录失败则使用随机ID作为fallback
+                    setUserId('fallback-' + Date.now()); 
+                  });
+                }
+                setIsAuthReady(true);
+              });
+
+              // 尝试使用 Custom Token 登录
+              if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                signInWithCustomToken(firebaseAuth, __initial_auth_token)
+                  .catch(e => console.error("Custom token sign-in failed (using anonymous fallback):", e));
+              }
+
+              return () => unsubscribeAuth();
+            } catch (e) {
+              console.error("Firebase Initialization Error:", e);
+              setError("Firebase初始化失败: " + e.message);
+              setLoading(false);
+            }
+          }, []);
+
+
+          // --- Step 2: 实时数据监听 ---
+          useEffect(() => {
+            // 只有当认证完成且数据库实例可用时才开始监听
+            if (!isAuthReady || !db) return;
+            
+            // 公共数据存储路径: /artifacts/{appId}/public/data/news
+            const newsCollectionPath = `artifacts/${appId}/public/data/news`;
+            const newsCollectionRef = collection(db, newsCollectionPath);
+            
+            // 使用 onSnapshot 实时监听数据变化
+            const q = query(
+              newsCollectionRef
+            ); 
+
+            const unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
+              const fetchedNews = snapshot.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data(),
+              }));
+
+              // 在前端进行排序（假设时间戳字段名为 'time'，这里我们按ID降序）
+              fetchedNews.sort((a, b) => b.id.localeCompare(a.id)); 
+
+              setArticles(fetchedNews);
+              setLoading(false); 
+              setError(null);
+              console.log(`Firestore updated. Fetched ${fetchedNews.length} articles.`);
+            }, (e) => {
+              console.error("Error fetching news from Firestore:", e);
+              setError("从数据库获取数据失败。请检查后端服务是否正在运行并推送数据。");
+              setLoading(false);
+            });
+
+            return () => unsubscribeSnapshot();
+          }, [isAuthReady, db]);
+
+          // 刷新按钮现在只提供视觉反馈
+          const handleRefresh = () => {
+            setLoading(true);
+            // 模拟等待数据更新
+            setTimeout(() => {
+              setLoading(false);
+            }, 500);
+          };
+
+          // 筛选逻辑
+          const displayedArticles = articles.filter(article => article.type === activeTab);
+
+          const getTabClasses = (tabName) => {
+            const isActive = activeTab === tabName;
+            let colorClasses = '';
+
+            if (tabName === 'macro') {
+              colorClasses = 'text-green-700'; 
+            } else if (tabName === 'retail') {
+              colorClasses = 'text-orange-600'; 
+            } else if (tabName === 'mandavc') {
+              colorClasses = 'text-indigo-600'; 
+            }
+
+            return `flex-1 py-2 px-1 rounded-lg text-xs font-semibold transition-all flex items-center justify-center space-x-1 ${
+              isActive 
+                ? `bg-white ${colorClasses} shadow-md transform scale-[1.02] border border-gray-100` 
+                : 'bg-green-800/40 text-green-100 hover:bg-green-800/60'
+            }`;
+          }
+
+          return (
+            <div className="min-h-screen bg-gray-50 text-slate-800 font-sans pb-10">
+              {/* Header */}
+              <header className="bg-gradient-to-r from-green-700 to-green-600 text-white shadow-lg sticky top-0 z-20">
+                <div className="max-w-md mx-auto px-4 py-3">
+                  <div className="flex justify-between items-center mb-3">
+                    <div className="flex items-center space-x-2">
+                      <div className="bg-yellow-400 p-1.5 rounded-full text-green-800">
+                        {TrendingUp && <TrendingUp size={20} strokeWidth={3} />}
+                      </div>
+                      <div>
+                        <h1 className="text-lg font-bold leading-tight">Brazil FinNews</h1>
+                        <p className="text-xs text-green-100 opacity-90">巴西与拉美商业早报</p>
+                      </div>
+                    </div>
+                    <button 
+                      onClick={handleRefresh}
+                      className={`p-2 rounded-full hover:bg-white/20 transition-all active:scale-95 ${loading ? 'animate-spin' : ''}`}
+                      disabled={loading}
+                    >
+                      {Loader2 && (loading ? <Loader2 size={18} /> : <RefreshCw size={18} />)}
+                    </button>
+                  </div>
+
+                  {/* Tab Navigation inside Header */}
+                  <div className="flex space-x-1.5 mt-1 text-center">
+                    <button
+                      onClick={() => setActiveTab('macro')}
+                      className={getTabClasses('macro')}
+                    >
+                      {DollarSign && <DollarSign size={14} />}
+                      <span>宏观经济</span>
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('retail')}
+                      className={getTabClasses('retail')}
+                    >
+                      {Store && <Store size={14} />}
+                      <span>餐饮零售</span>
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('mandavc')}
+                      className={getTabClasses('mandavc')}
+                    >
+                      {Zap && <Zap size={14} />}
+                      <span>拉美并购/风投</span>
+                    </button>
+                  </div>
+                </div>
+              </header>
+
+              {/* Translation Toggle Bar */}
+              <div className="max-w-md mx-auto px-4 py-3 sticky top-[110px] z-10 bg-gray-50/95 backdrop-blur border-b border-gray-200">
+                <div className="flex justify-between items-center bg-white p-1 rounded-lg border border-gray-200 shadow-sm">
+                  <button 
+                    onClick={() => setIsTranslated(false)}
+                    className={`flex-1 flex items-center justify-center space-x-1 py-1.5 text-xs font-medium rounded-md transition-all ${!isTranslated ? 'bg-slate-100 text-slate-800 shadow-sm' : 'text-gray-400 hover:bg-gray-50'}`}
+                  >
+                    <span>🇧🇷 PT 原文</span>
+                  </button>
+                  <button 
+                    onClick={() => setIsTranslated(true)}
+                    className={`flex-1 flex items-center justify-center space-x-1 py-1.5 text-xs font-medium rounded-md transition-all ${isTranslated ? 'bg-blue-50 text-blue-700 shadow-sm' : 'text-gray-400 hover:bg-gray-50'}`}
+                  >
+                    {Globe && <Globe size={12} className="mr-1" />}
+                    <span>CN 中文</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Main Content */}
+              <main className="max-w-md mx-auto px-4 py-4 space-y-4">
+                {error && (
+                  <div className="p-4 bg-red-100 border border-red-400 text-red-700 rounded-xl">
+                    <p className="font-semibold">连接错误：</p>
+                    <p className="text-sm">{error}</p>
+                    <p className="text-xs mt-1">请检查网络和 Firebase 配置。</p>
+                  </div>
+                )}
+
+                {loading && !error ? (
+                  <div className="space-y-4">
+                    {[1, 2, 3].map(i => (
+                      <div key={i} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 h-32 animate-pulse">
+                        <div className="h-4 bg-gray-200 rounded w-1/4 mb-3"></div>
+                        <div className="h-5 bg-gray-200 rounded w-full mb-2"></div>
+                        <div className="h-5 bg-gray-200 rounded w-2/3"></div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  displayedArticles.map((news) => (
+                    <article key={news.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow duration-200">
+                      {/* Card Header */}
+                      <div className="px-5 py-3 border-b border-gray-50 flex justify-between items-center bg-slate-50/50">
+                        <div className="flex items-center space-x-2">
+                          <span className={`w-2 h-2 rounded-full ${
+                            news.source === 'InfoMoney' ? 'bg-blue-500' : 
+                            news.source && news.source.includes('Valor') ? 'bg-green-600' : 
+                            news.source === 'Exame' ? 'bg-red-500' : 
+                            news.source && news.source.includes('Bloomberg') ? 'bg-purple-600' : 'bg-gray-400'
+                          }`}></span>
+                          <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">{news.source}</span>
+                        </div>
+                        <div className="flex items-center text-xs text-gray-400">
+                          {Clock && <Clock size={12} className="mr-1" />}
+                          {news.time}
+                        </div>
+                      </div>
+
+                      {/* Card Body */}
+                      <div className="p-5">
+                        {/* Category Tag */}
+                        <div className="mb-3">
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                            news.type === 'macro' ? 'bg-gray-100 text-gray-800' :
+                            news.type === 'retail' ? 'bg-orange-50 text-orange-700' :
+                            'bg-indigo-50 text-indigo-700' // mandavc
+                          }`}>
+                            {/* Icons based on category text */}
+                            {news.category && news.category.includes('Mercados') && TrendingUp && <TrendingUp size={12} className="mr-1" />}
+                            {news.category && news.category.includes('Finanças') && DollarSign && <DollarSign size={12} className="mr-1" />}
+                            {news.category && news.category.includes('Política') && BookOpen && <BookOpen size={12} className="mr-1" />}
+                            
+                            {news.category && news.category.includes('Varejo') && ShoppingBag && <ShoppingBag size={12} className="mr-1" />}
+                            {news.category && news.category.includes('Gastronomia') && Utensils && <Utensils size={12} className="mr-1" />}
+                            {news.category && news.category.includes('Consumo') && Coffee && <Coffee size={12} className="mr-1" />}
+
+                            {news.category && (news.category.includes('Fusões') || news.category.includes('Venture')) && Gavel && <Gavel size={12} className="mr-1" />}
+                            {news.category && news.category.includes('LATAM') && Landmark && <Landmark size={12} className="mr-1" />}
+                            
+                            {/* Display CN or PT category. Assuming format 'PT (CN)' */}
+                            {news.category && isTranslated && news.category.includes('(') 
+                                ? news.category.split('(')[1].replace(')', '') 
+                                : news.category.split('(')[0]}
+                          </span>
+                        </div>
+
+                        {/* Title */}
+                        <h2 className="text-lg font-bold text-gray-900 leading-snug mb-2">
+                          {isTranslated ? news.title_cn : news.title_pt}
+                        </h2>
+
+                        {/* Summary */}
+                        <p className="text-sm text-gray-600 leading-relaxed">
+                          {isTranslated ? news.summary_cn : news.summary_pt}
+                        </p>
+
+                        {/* Footer Action */}
+                        <div className="mt-4 pt-3 border-t border-gray-50 flex justify-between items-center">
+                          <div className="flex space-x-2">
+                             {news.sentiment === 'positive' && <span className="text-[10px] font-bold text-green-700 bg-green-50 px-2 py-0.5 rounded uppercase tracking-wide">利好 ▲</span>}
+                             {news.sentiment === 'neutral' && <span className="text-[10px] font-bold text-gray-500 bg-gray-50 px-2 py-0.5 rounded uppercase tracking-wide">中性 •</span>}
+                          </div>
+                          
+                          <a 
+                            href={news.link} 
+                            target="_blank" 
+                            rel="noopener noreferrer"
+                            className="flex items-center text-sm font-medium text-green-700 hover:text-green-800 group"
+                          >
+                            <span>{isTranslated ? '查看原文' : 'Ler original'}</span>
+                            {ChevronRight && <ChevronRight size={16} className="ml-0.5 group-hover:translate-x-0.5 transition-transform" />}
+                          </a>
+                        </div>
+                      </div>
+                    </article>
+                  ))
+                )}
+
+                {displayedArticles.length === 0 && !loading && !error && (
+                  <div className="text-center py-10 text-gray-400">
+                    {Zap && <Zap size={48} className="mx-auto mb-2 opacity-20" />}
+                    <p className="font-semibold">暂无相关新闻</p>
+                    <p className="text-sm mt-1">请确保后端抓取服务正在运行并将数据推送到 Firestore。</p>
+                  </div>
+                )}
+              </main>
+
+              {/* Info Footer */}
+              <footer className="max-w-md mx-auto px-6 pt-4 text-center text-gray-300 text-xs pb-6 border-t mt-4">
+                <p>数据来源: Valor, InfoMoney, Exame, Bloomberg Línea, Pipeline Valor</p>
+                <p>当前专区: {activeTab === 'macro' ? '宏观经济' : activeTab === 'retail' ? '餐饮零售' : '拉美并购/风投'}</p>
+                {userId && <p className="text-[10px] text-gray-400 mt-1">用户 ID: {userId}</p>}
+              </footer>
+            </div>
+          );
+        }
+        
+        // 渲染组件
+        const container = document.getElementById('root');
+        ReactDOM.createRoot(container).render(<BrazilNewsApp />);
+        
+    </script>
+</body>
+</html>
